@@ -3665,14 +3665,19 @@ void YglRender(void) {
 
 #ifdef __LIBRETRO__
    /* The frontend may hand out a different framebuffer for each frame
-    * (libretro.h: "could change every frame potentially"), as RetroArch's
-    * threaded video does, and one retro_run may render more than one
-    * frame. Ask for it before every frame rendered. */
+    * (libretro.h: "could change every frame potentially"). Ask for it
+    * right before drawing the frame that will be handed back with
+    * video_cb(). */
    _Ygl->default_fbo = YuiGetFB();
 #endif
 
    FrameProfileAdd("YglRender start");
    if ((Vdp2Regs->TVMD & 0x8000) == 0){
+     /* Display off: clear this frame's framebuffer, not whatever the VDP1
+      * passes left bound (the previous frame's one, or an offscreen FBO). */
+     glBindFramebuffer(GL_FRAMEBUFFER, _Ygl->default_fbo);
+     _Ygl->targetfbo = _Ygl->default_fbo;
+     glDisable(GL_SCISSOR_TEST);
      glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
      glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
      goto render_finish;
@@ -3908,7 +3913,7 @@ void YglRender(void) {
     glEnable(GL_SCISSOR_TEST);
     glViewport(_Ygl->originx, _Ygl->originy, GlWidth, GlHeight);
     glScissor(_Ygl->originx, _Ygl->originy, GlWidth, GlHeight);
-    _Ygl->targetfbo = 0;
+    _Ygl->targetfbo = _Ygl->default_fbo;
     YglBlitFXAA(_Ygl->fxaa_fbotex, GlWidth, GlHeight);
   }
   else if (_Ygl->aamode == AA_SCANLINE_FILTER && _Ygl->rheight <= 256 ){
