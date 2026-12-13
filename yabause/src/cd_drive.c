@@ -280,6 +280,7 @@ void do_dataread()
       !(dmac->channel[0].chcr & 2)) 
    {
       u8 buf[2448];		
+      const u8 *sector = buf;
       u32 dest;
       int i;
 
@@ -309,13 +310,10 @@ void do_dataread()
          subbuf[2352-2] = 0;
          subbuf[2352-1] = 0;
       }
-      else
-         Cs2Area->cdi->ReadSectorFAD(cdd_cxt.disc_fad, buf);
+      else if ((sector = Cs2FetchSector(cdd_cxt.disc_fad, buf)) == NULL)
+         sector = buf;
 
-      printf("sector head:");
-      for (i=12; i<16; i++)
-          printf(" %02X", buf[i]);
-      printf("\n");
+      CDLOG("sector head: %02X %02X %02X %02X\n", sector[12], sector[13], sector[14], sector[15]);
 
       if (dmac->channel[0].dar >> 24 != 9) 
       {
@@ -327,8 +325,9 @@ void do_dataread()
       }
       dest = dmac->channel[0].dar & 0x7FFFF;
 
-      for (i = 0; i < dmac->channel[0].tcr*2; i+=2)
-         T2WriteWord(SH1Dram, dest+i, (buf[12+i] << 8) | buf[13+i]);
+      /* A lent sector holds 2352 bytes: never read past it. */
+      for (i = 0; i < dmac->channel[0].tcr*2 && i < 2340; i+=2)
+         T2WriteWord(SH1Dram, dest+i, (sector[12+i] << 8) | sector[13+i]);
 
       dmac->channel[0].chcr |= 2;		
       if (dmac->channel[0].chcr & 4)
@@ -407,8 +406,13 @@ int continue_command()
       if (is_audio)
       {
          u8 buf[2448];		
-         Cs2Area->cdi->ReadSectorFAD(cdd_cxt.disc_fad, buf);
-         ScspReceiveCDDA(buf);
+         const u8 *sector = Cs2FetchSector(cdd_cxt.disc_fad, buf);
+         if (sector == NULL)
+         {
+            memset(buf, 0, 2352);
+            sector = buf;
+         }
+         ScspReceiveCDDA(sector);
          cdd_cxt.disc_fad++;
          Cs2Area->cdi->ReadAheadFAD(cdd_cxt.disc_fad);
       }

@@ -3463,7 +3463,7 @@ partition_struct * Cs2GetPartition(filter_struct * curfilter)
  * @param[in]  isaudio   Whether data is CD Audio
  * \return partition_struct written to
  */
-partition_struct * Cs2FilterData(filter_struct * curfilter, int isaudio)
+partition_struct * Cs2FilterData(filter_struct * curfilter, int isaudio, const u8 *sector)
 {
   int condresults;
   partition_struct * fltpartition = NULL;
@@ -3474,7 +3474,7 @@ partition_struct * Cs2FilterData(filter_struct * curfilter, int isaudio)
      condresults = 1;
      // detect which type of sector we're dealing with
      // If it's not mode 2, ignore the subheader conditions
-     if (Cs2Area->workblock.data[0xF] == 0x02 && !isaudio)
+     if (sector[0xF] == 0x02 && !isaudio)
      {
         // Mode 2
         // go through various subheader filter conditions
@@ -3559,30 +3559,30 @@ partition_struct * Cs2FilterData(filter_struct * curfilter, int isaudio)
   switch(Cs2Area->workblock.size)
   {
      case 2048: // user data only
-                if (Cs2Area->workblock.data[0xF] == 0x02)
+                if (sector[0xF] == 0x02)
                    // m2f1
                    memcpy(fltpartition->block[fltpartition->numblocks]->data,
-                          Cs2Area->workblock.data + 24, Cs2Area->workblock.size);
+                          sector + 24, Cs2Area->workblock.size);
                 else
                    // m1
                    memcpy(fltpartition->block[fltpartition->numblocks]->data,
-                             Cs2Area->workblock.data + 16, Cs2Area->workblock.size);
+                             sector + 16, Cs2Area->workblock.size);
                 break;
      case 2324: // m2f2 user data only
                 memcpy(fltpartition->block[fltpartition->numblocks]->data,
-                       Cs2Area->workblock.data + 24, Cs2Area->workblock.size);
+                       sector + 24, Cs2Area->workblock.size);
                 break;
      case 2336: // m2f2 skip sync+header data
                 memcpy(fltpartition->block[fltpartition->numblocks]->data,
-                Cs2Area->workblock.data + 16, Cs2Area->workblock.size);
+                sector + 16, Cs2Area->workblock.size);
                 break;
      case 2340: // m2f2 skip sync data
                 memcpy(fltpartition->block[fltpartition->numblocks]->data,
-                Cs2Area->workblock.data + 12, Cs2Area->workblock.size);
+                sector + 12, Cs2Area->workblock.size);
                 break;
      case 2352: // Copy data as is
                 memcpy(fltpartition->block[fltpartition->numblocks]->data,
-                       Cs2Area->workblock.data, Cs2Area->workblock.size);
+                       sector, Cs2Area->workblock.size);
                 break;
      default: break;
   }
@@ -3932,8 +3932,32 @@ void Cs2SetupFileInfoTransfer(u32 fid) {
  * @param[in]  rufsFAD Frame Address to read
  * \return partition_struct * where data was read to
  */
+/*!
+ * Fetches the raw sector at FAD, lent by the CD interface where it holds
+ * the sector in memory, otherwise read into buffer (2448 bytes, whose
+ * subcode area a lent sector clears).
+ * \return the sector, or NULL on failure
+ */
+const u8 *Cs2FetchSector(u32 FAD, u8 *buffer)
+{
+  const u8 *sector;
+
+  if (Cs2Area->cdi->BorrowSectorFAD
+        && (sector = Cs2Area->cdi->BorrowSectorFAD(FAD)) != NULL)
+  {
+     memset(buffer + 2352, 0, 96);
+     return sector;
+  }
+  if (!Cs2Area->cdi->ReadSectorFAD(FAD, buffer))
+     return NULL;
+  return buffer;
+}
+
+//////////////////////////////////////////////////////////////////////////////
+
 partition_struct * Cs2ReadUnFilteredSector(u32 rufsFAD) {
   partition_struct * rufspartition;
+  const u8 *sector;
   char syncheader[12] = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
                           0xFF, 0xFF, 0xFF, 0x00};
 
@@ -3946,46 +3970,46 @@ partition_struct * Cs2ReadUnFilteredSector(u32 rufsFAD) {
         return NULL;
 
      // read a sector using cd interface function
-     if (!Cs2Area->cdi->ReadSectorFAD(rufsFAD, Cs2Area->workblock.data))
+     if ((sector = Cs2FetchSector(rufsFAD, Cs2Area->workblock.data)) == NULL)
         return NULL;
 
      // convert raw sector to type specified in getsectsize
      switch(Cs2Area->getsectsize)
      {
         case 2048: // user data only
-                   if (Cs2Area->workblock.data[0xF] == 0x02)
+                   if (sector[0xF] == 0x02)
                    {
                       // is it form1/form2 data?
-                      if (!(Cs2Area->workblock.data[0x12] & 0x20))
+                      if (!(sector[0x12] & 0x20))
                       {
                          // form 1
                          memcpy(rufspartition->block[rufspartition->numblocks]->data,
-                                Cs2Area->workblock.data + 24, 2048);
+                                sector + 24, 2048);
                          Cs2Area->workblock.size = Cs2Area->getsectsize;
                       }
                       else
                       {
                          // form 2
                          memcpy(rufspartition->block[rufspartition->numblocks]->data,
-                                Cs2Area->workblock.data + 24, 2324);
+                                sector + 24, 2324);
                          Cs2Area->workblock.size = 2324;
                       }
                    }
                    else
                    {
                       memcpy(rufspartition->block[rufspartition->numblocks]->data,
-                             Cs2Area->workblock.data + 16, 2048);
+                             sector + 16, 2048);
                       Cs2Area->workblock.size = Cs2Area->getsectsize;
                    }
                    break;
         case 2336: // skip sync+header data
                    memcpy(rufspartition->block[rufspartition->numblocks]->data,
-                   Cs2Area->workblock.data + 16, 2336);
+                   sector + 16, 2336);
                    Cs2Area->workblock.size = Cs2Area->getsectsize;
                    break;
         case 2340: // skip sync data
                    memcpy(rufspartition->block[rufspartition->numblocks]->data,
-                   Cs2Area->workblock.data + 12, 2340);
+                   sector + 12, 2340);
                    Cs2Area->workblock.size = Cs2Area->getsectsize;
                    break;
         case 2352: // no conversion needed
@@ -3995,13 +4019,13 @@ partition_struct * Cs2ReadUnFilteredSector(u32 rufsFAD) {
      }
 
      // if mode 2 track, setup the subheader values
-     if (memcmp(syncheader, Cs2Area->workblock.data, 12) == 0 &&
-         Cs2Area->workblock.data[0xF] == 0x02)
+     if (memcmp(syncheader, sector, 12) == 0 &&
+         sector[0xF] == 0x02)
      {
-        rufspartition->block[rufspartition->numblocks]->fn = Cs2Area->workblock.data[0x10];
-        rufspartition->block[rufspartition->numblocks]->cn = Cs2Area->workblock.data[0x11];
-        rufspartition->block[rufspartition->numblocks]->sm = Cs2Area->workblock.data[0x12];
-        rufspartition->block[rufspartition->numblocks]->ci = Cs2Area->workblock.data[0x13];
+        rufspartition->block[rufspartition->numblocks]->fn = sector[0x10];
+        rufspartition->block[rufspartition->numblocks]->cn = sector[0x11];
+        rufspartition->block[rufspartition->numblocks]->sm = sector[0x12];
+        rufspartition->block[rufspartition->numblocks]->ci = sector[0x13];
      }
 
      Cs2Area->workblock.FAD = rufsFAD;
@@ -4029,11 +4053,12 @@ int Cs2ReadFilteredSector(u32 rfsFAD, partition_struct **partition) {
   char syncheader[12] = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
                           0xFF, 0xFF, 0xFF, 0x00};
   int isaudio = 0;
+  const u8 *sector;
 
   if (Cs2Area->outconcddev != NULL && !Cs2Area->isbufferfull)
   {     
-     // read a sector using cd interface function to workblock.data
-     if (!Cs2Area->cdi->ReadSectorFAD(rfsFAD, Cs2Area->workblock.data))
+     // read a sector using cd interface function
+     if ((sector = Cs2FetchSector(rfsFAD, Cs2Area->workblock.data)) == NULL)
      {
         *partition = NULL;
         return -2;
@@ -4042,7 +4067,7 @@ int Cs2ReadFilteredSector(u32 rfsFAD, partition_struct **partition) {
      Cs2Area->workblock.size = Cs2Area->getsectsize;
      Cs2Area->workblock.FAD = rfsFAD;
 
-     if (memcmp(syncheader, Cs2Area->workblock.data, 12) != 0) isaudio = 1;
+     if (memcmp(syncheader, sector, 12) != 0) isaudio = 1;
 
      // force 1x speed if reading from an audio track
      Cs2Area->isaudio = isaudio;
@@ -4051,26 +4076,26 @@ int Cs2ReadFilteredSector(u32 rfsFAD, partition_struct **partition) {
      // if mode 2 track, setup the subheader values
      if (isaudio)
      {
-        ScspReceiveCDDA(Cs2Area->workblock.data);
+        ScspReceiveCDDA(sector);
         *partition = NULL;
         return 0;
      }
-     else if (Cs2Area->workblock.data[0xF] == 0x02)
+     else if (sector[0xF] == 0x02)
      {
         // if it's form 2 data the sector size should be 2324
-        if (Cs2Area->workblock.data[0x12] & 0x20) Cs2Area->workblock.size = 2324;
+        if (sector[0x12] & 0x20) Cs2Area->workblock.size = 2324;
 
-        Cs2Area->workblock.fn = Cs2Area->workblock.data[0x10];
-        Cs2Area->workblock.cn = Cs2Area->workblock.data[0x11];
-        Cs2Area->workblock.sm = Cs2Area->workblock.data[0x12];
-        Cs2Area->workblock.ci = Cs2Area->workblock.data[0x13];
+        Cs2Area->workblock.fn = sector[0x10];
+        Cs2Area->workblock.cn = sector[0x11];
+        Cs2Area->workblock.sm = sector[0x12];
+        Cs2Area->workblock.ci = sector[0x13];
      }
 
 
      // pass workblock to filter function(after it identifies partition,
      // it should allocate the partition block, setup/change the partition
      // values, and copy workblock to the allocated block)        
-     *partition = Cs2FilterData(Cs2Area->outconcddev, isaudio);
+     *partition = Cs2FilterData(Cs2Area->outconcddev, isaudio, sector);
      return 0;
   }
 

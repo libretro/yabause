@@ -1,4 +1,4 @@
-# CHD reader regression test. Needs python3 and chdman (mame-tools).
+# CD image reader regression test (CHD layout, lent sectors). Needs python3 and chdman (mame-tools).
 SRC     := ../../..
 CHDR    := $(SRC)/libchdr
 LRC     := ../../libretro-common
@@ -31,10 +31,11 @@ chd_read_test: $(SOURCES)
 discs.stamp: gen_disc.py
 	mkdir -p work && cd work && python3 ../gen_disc.py
 	for c in $(CASES); do chdman createcd -f -i work/$$c.cue -o work/$$c.chd >/dev/null 2>&1 || exit 1; done
+	cd work && python3 -c "import zipfile,glob; z=zipfile.ZipFile('nights_m.zip','w',zipfile.ZIP_DEFLATED); [z.write(f) for f in ['nights_m.cue']+sorted(glob.glob('nights_m_*.bin'))]"
 	touch $@
 
 check: chd_read_test discs.stamp
-	ASAN_OPTIONS=detect_leaks=0 ./chd_read_test $(foreach c,$(CASES),work/$(c).chd work/$(c).truth)
+	ASAN_OPTIONS=detect_leaks=0 ./chd_read_test $(foreach c,$(CASES),work/$(c).chd work/$(c).truth) --lend work/nights_m.zip
 
 clean:
 	rm -rf chd_read_test work discs.stamp

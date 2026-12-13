@@ -1,15 +1,17 @@
-name: CHD reader regression test
+name: CD image reader regression test
 
 on:
   push:
     paths:
       - 'yabause/src/cd-libretro.c'
+      - 'yabause/src/cdbase.h'
       - 'yabause/src/libchdr/**'
       - 'yabause/src/libretro/tests/chd/**'
       - '.github/workflows/chd-regression.yml'
   pull_request:
     paths:
       - 'yabause/src/cd-libretro.c'
+      - 'yabause/src/cdbase.h'
       - 'yabause/src/libchdr/**'
       - 'yabause/src/libretro/tests/chd/**'
       - '.github/workflows/chd-regression.yml'

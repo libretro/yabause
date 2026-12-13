@@ -65,6 +65,9 @@ typedef struct
         int (*ReadSectorFAD)(u32 FAD, void *buffer);
         void (*ReadAheadFAD)(u32 FAD);
 		void(*SetStatus)(int status);
+        /* Optional: the raw 2352-byte sector at FAD, lent until the next
+           read, or NULL to fall back to ReadSectorFAD. No subcode. */
+        const u8 *(*BorrowSectorFAD)(u32 FAD);
 } CDInterface;
 
 typedef struct
