@@ -248,6 +248,7 @@ typedef struct
    u32 physframeofs;
    u32 chdframeofs;
    u32 logframeofs;
+   int pregap_in_file;
    int isZip;
    char* filename;
    ZipEntry* tr;
@@ -450,6 +451,7 @@ static RFILE* OpenFile(char* buffer, const char* cue) {
 #ifdef ENABLE_CHD
 static int LoadCHD(const char *chd_filename, RFILE *iso_file);
 static int ISOCDReadSectorFADFromCHD(u32 FAD, void *buffer);
+static void CloseCHD(void);
 #endif
 
 static int LoadBinCue(const char *cuefilename, RFILE *iso_file)
@@ -1681,12 +1683,17 @@ static void ISOCDDeInit(void) {
          }
       }
       free(disc.session);
+      disc.session = NULL;
+      disc.session_num = 0;
       if (disc.zip != NULL)
         disc.zip->close(disc.zip);
       disc.zip = NULL;
       if (disc.endRecord != NULL)
         disc.endRecord = NULL;
    }
+#ifdef ENABLE_CHD
+   CloseCHD();
+#endif
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -1882,6 +1889,17 @@ typedef struct ChdInfo_ {
 
 ChdInfo * pChdInfo = NULL;
 
+static void CloseCHD(void)
+{
+  if (pChdInfo == NULL)
+    return;
+  if (pChdInfo->chd != NULL)
+    chd_close(pChdInfo->chd);
+  free(pChdInfo->hunk_buffer);
+  free(pChdInfo);
+  pChdInfo = NULL;
+}
+
 static int LoadCHD(const char *chd_filename, RFILE *iso_file)
 {
   int trak_number;
@@ -1894,51 +1912,66 @@ static int LoadCHD(const char *chd_filename, RFILE *iso_file)
   int postgap = 0;
 
   int meta_outlen = 512 * 1024;
-  u8 * buf = malloc(meta_outlen);
+  u8 * buf = NULL;
   u32 resultlen;
   u32 resulttag;
   u8 resultflags;
-
-  if (pChdInfo != NULL) {
-    free(pChdInfo);
-  }
-
-  pChdInfo = malloc(sizeof(ChdInfo));
-  memset(pChdInfo, 0, sizeof(ChdInfo));
-
   track_info_struct trk[100];
+  int num_tracks = 0;
+  chd_error error;
+  u32 chdofs = 0;
+  u32 physofs = 0;
+  u32 logofs = 0;
+  int i;
+
+  CloseCHD();
+
+  pChdInfo = calloc(1, sizeof(ChdInfo));
+  if (pChdInfo == NULL)
+    return -1;
+  pChdInfo->current_hunk_id = -1;
+
   memset(trk, 0, sizeof(trk));
 
-  int num_tracks = 0;
+  error = chd_open(chd_filename, CHD_OPEN_READ, NULL, &pChdInfo->chd);
+  if (error != CHDERR_NONE)
+    goto fail;
 
-  chd_error error = chd_open(chd_filename, CHD_OPEN_READ, NULL, &pChdInfo->chd);
-  if (error != CHDERR_NONE) {
-    return -1;
-  }
+  buf = malloc(meta_outlen);
+  if (buf == NULL)
+    goto fail;
 
   pChdInfo->header = chd_get_header(pChdInfo->chd);
 
-  trk[num_tracks].fad_start = frame + pregap + 150;
-  
-  while ( chd_get_metadata(pChdInfo->chd, 0, num_tracks, buf, meta_outlen, &resultlen, &resulttag, &resultflags) == CHDERR_NONE )  {
+  /* A CD holds at most 99 tracks; trk keeps one more entry for the end marker. */
+  while ( num_tracks < 99 && chd_get_metadata(pChdInfo->chd, 0, num_tracks, buf, meta_outlen, &resultlen, &resulttag, &resultflags) == CHDERR_NONE )  {
 
+    /* Metadata is text from the file and need not end in a NUL. */
+    buf[resultlen < (u32)meta_outlen ? resultlen : (u32)meta_outlen - 1] = 0;
     LOG("track info %s", buf);
+    pregap = 0;
+    postgap = 0;
+    strcpy(pg_type, "NONE");
     switch (resulttag) {
     case CDROM_TRACK_METADATA_TAG:
-      sscanf(buf, CDROM_TRACK_METADATA_FORMAT, &trak_number, track_type, track_subtype, &frame);
-      pregap = 0;
-      postgap = 0;
-      sprintf(pg_type, "NONE");
+      /* libchdr's formats, with field widths that fit the 64-byte buffers. */
+      if (sscanf((const char*)buf, "TRACK:%d TYPE:%63s SUBTYPE:%63s FRAMES:%d", &trak_number, track_type, track_subtype, &frame) != 4)
+        goto fail;
       break;
     case CDROM_TRACK_METADATA2_TAG:
-      sscanf(buf, CDROM_TRACK_METADATA2_FORMAT, &trak_number, track_type, track_subtype, &frame, &pregap, pg_type, pg_sub_type, &postgap);
+      if (sscanf((const char*)buf, "TRACK:%d TYPE:%63s SUBTYPE:%63s FRAMES:%d PREGAP:%d PGTYPE:%63s PGSUB:%63s POSTGAP:%d", &trak_number, track_type, track_subtype, &frame, &pregap, pg_type, pg_sub_type, &postgap) != 8)
+        goto fail;
       break;
     default:
-      return -1;
+      goto fail;
     }
+    if (frame <= 0 || pregap < 0 || postgap < 0 || (pg_type[0] == 'V' && pregap > frame))
+      goto fail;
 
     trk[num_tracks].pregap = pregap;
     trk[num_tracks].postgap = postgap;
+    /* PGTYPE starting with V: pregap stored in the CHD and counted in FRAMES. */
+    trk[num_tracks].pregap_in_file = (pg_type[0] == 'V');
 
     trk[num_tracks].frames = frame;
     int padded = (frame + CD_TRACK_PADDING - 1) / CD_TRACK_PADDING;
@@ -2020,29 +2053,32 @@ static int LoadCHD(const char *chd_filename, RFILE *iso_file)
       trk[num_tracks].ctl_addr = 0x01;
       trk[num_tracks].sector_size = 2352;
     }
-   
-    trk[num_tracks].fad_start = trk[num_tracks].fad_start + pregap;
-    trk[num_tracks].fad_end = trk[num_tracks].fad_start + (frame - 1) - pregap;
-    frame = trk[num_tracks].fad_end+1;
+
     num_tracks++;
-    trk[num_tracks].fad_start = frame;
   }
   free(buf);
+  buf = NULL;
+
+  if (num_tracks == 0)
+    goto fail;
 
   trk[num_tracks].file_offset = 0;
   trk[num_tracks].fad_start = 0xFFFFFFFF;
 
-  u32 chdofs = 0;
-  u32 physofs = 0;
-  u32 logofs = 0;
-  int i;
   for (i = 0; i < num_tracks; i++)
   {
+    /* As in MAME, a pregap missing from the CHD still takes logical sectors. */
+    if (!trk[i].pregap_in_file)
+      logofs += trk[i].pregap;
+
     trk[i].logframeofs = logofs;
     trk[i].physframeofs = physofs;
     trk[i].chdframeofs = chdofs;
 
-    logofs += trk[i].pregap;
+    /* Index 1 follows the pregap when the pregap is stored. */
+    trk[i].fad_start = logofs + (trk[i].pregap_in_file ? trk[i].pregap : 0) + 150;
+    trk[i].fad_end = logofs + trk[i].frames - 1 + 150;
+
     logofs += trk[i].postgap;
     logofs += trk[i].frames;
 
@@ -2062,50 +2098,66 @@ static int LoadCHD(const char *chd_filename, RFILE *iso_file)
   if (disc.session == NULL)
   {
     YabSetError(YAB_ERR_MEMORYALLOC, NULL);
-    return -1;
+    disc.session_num = 0;
+    goto fail;
   }
   disc.session[0].fad_start = 150;
-  disc.session[0].fad_end = trk[num_tracks - 1].fad_end;
+  /* Lead-out, as the other loaders report it: one past the last sector. */
+  disc.session[0].fad_end = trk[num_tracks].logframeofs + 150;
   disc.session[0].track_num = num_tracks;
-  disc.session[0].track = malloc(sizeof(track_info_struct) * disc.session[0].track_num);
-  if (disc.session[0].track == NULL)
+  /* Extra entry: end marker the sector reader uses past the last track. */
+  disc.session[0].track = malloc(sizeof(track_info_struct) * (disc.session[0].track_num + 1));
+  pChdInfo->hunk_buffer = malloc(pChdInfo->header->hunkbytes);
+  if (disc.session[0].track == NULL || pChdInfo->hunk_buffer == NULL)
   {
     YabSetError(YAB_ERR_MEMORYALLOC, NULL);
+    free(disc.session[0].track);
     free(disc.session);
     disc.session = NULL;
-    return -1;
+    disc.session_num = 0;
+    goto fail;
   }
 
-  memcpy(disc.session[0].track, trk, num_tracks * sizeof(track_info_struct));
-
-  pChdInfo->hunk_buffer = malloc(pChdInfo->header->hunkbytes);
-  chd_read(pChdInfo->chd, 0, pChdInfo->hunk_buffer);
-  pChdInfo->current_hunk_id = 0;
+  memcpy(disc.session[0].track, trk, (num_tracks + 1) * sizeof(track_info_struct));
 
   return 0;
+
+fail:
+  free(buf);
+  CloseCHD();
+  return -1;
 }
 
 
 static int ISOCDReadSectorFADFromCHD(u32 FAD, void *buffer) {
-  int i, j;
-  size_t num_read = 0;
+  int i, j, k;
   track_info_struct *track = NULL;
-  u32 chdlba;
-  u32 physlba;
-  u32 loglba = FAD - 150;
+  u32 chdlba = 0;
+  u32 loglba;
+  u64 chdoffset;
+  u32 hunkid;
+  u32 hunk_offset;
 
-  chdlba = loglba;
-  for (i = 0; i < disc.session_num; i++)
+  if (FAD < 150 || pChdInfo == NULL || pChdInfo->hunk_buffer == NULL)
+    return 0;
+  loglba = FAD - 150;
+
+  for (i = 0; i < disc.session_num && track == NULL; i++)
   {
     for (j = 0; j < disc.session[i].track_num; j++)
     {
-      if (loglba < disc.session[i].track[j+1].logframeofs) {
-        if ((loglba > disc.session[i].track[j].pregap)) {
-          loglba -= disc.session[i].track[j].pregap;
-        }
-        physlba = disc.session[i].track[j].physframeofs + (loglba - disc.session[i].track[j].logframeofs);
-        chdlba = physlba - disc.session[i].track[j].physframeofs + disc.session[i].track[j].chdframeofs;
+      /* A track ends where the next one's pregap begins. */
+      track_info_struct *next = &disc.session[i].track[j + 1];
+      u32 next_start = next->logframeofs - (next->pregap_in_file ? 0 : next->pregap);
+
+      if (loglba < next_start) {
         track = &disc.session[i].track[j];
+        /* Pregap or postgap not stored in the CHD: read as silence. */
+        if (loglba < track->logframeofs || loglba - track->logframeofs >= track->frames) {
+          memset(buffer, 0, track->sector_size);
+          return 1;
+        }
+        chdlba = track->chdframeofs + (loglba - track->logframeofs);
         break;
       }
     }
@@ -2117,18 +2169,29 @@ static int ISOCDReadSectorFADFromCHD(u32 FAD, void *buffer) {
     return 0;
   }
 
-  int hunkid = (chdlba*CD_FRAME_SIZE) / pChdInfo->header->hunkbytes ;
-  int hunk_offset =  (chdlba*CD_FRAME_SIZE) % pChdInfo->header->hunkbytes;
+  chdoffset = (u64)chdlba * CD_FRAME_SIZE;
+  if (chdoffset + track->sector_size > pChdInfo->header->logicalbytes)
+  {
+    CDLOG("Warning: Sector past the end of the CHD");
+    return 0;
+  }
+  hunkid = (u32)(chdoffset / pChdInfo->header->hunkbytes);
+  hunk_offset = (u32)(chdoffset % pChdInfo->header->hunkbytes);
+  if (hunk_offset + track->sector_size > pChdInfo->header->hunkbytes)
+    return 0;
 
-  if (pChdInfo->current_hunk_id != hunkid) {
-    chd_read(pChdInfo->chd, hunkid, pChdInfo->hunk_buffer);
-    pChdInfo->current_hunk_id = hunkid;
+  if (pChdInfo->current_hunk_id != (int)hunkid) {
+    if (chd_read(pChdInfo->chd, hunkid, pChdInfo->hunk_buffer) != CHDERR_NONE) {
+      pChdInfo->current_hunk_id = -1;
+      return 0;
+    }
+    pChdInfo->current_hunk_id = (int)hunkid;
   }
 
   if (track->ctl_addr == 0x01) {
-    for (int i = 0; i < track->sector_size; i += 2) {
-      ((char*)buffer)[i] = pChdInfo->hunk_buffer[hunk_offset + i + 1];
-      ((char*)buffer)[i+1] = pChdInfo->hunk_buffer[hunk_offset + i];
+    for (k = 0; k + 1 < (int)track->sector_size; k += 2) {
+      ((char*)buffer)[k] = pChdInfo->hunk_buffer[hunk_offset + k + 1];
+      ((char*)buffer)[k+1] = pChdInfo->hunk_buffer[hunk_offset + k];
     }
   }
   else {

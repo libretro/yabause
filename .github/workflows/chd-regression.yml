@@ -1,0 +1,26 @@
+name: CHD reader regression test
+
+on:
+  push:
+    paths:
+      - 'yabause/src/cd-libretro.c'
+      - 'yabause/src/libchdr/**'
+      - 'yabause/src/libretro/tests/chd/**'
+      - '.github/workflows/chd-regression.yml'
+  pull_request:
+    paths:
+      - 'yabause/src/cd-libretro.c'
+      - 'yabause/src/libchdr/**'
+      - 'yabause/src/libretro/tests/chd/**'
+      - '.github/workflows/chd-regression.yml'
+  workflow_dispatch:
+
+jobs:
+  chd-read:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install chdman
+        run: sudo apt-get update && sudo apt-get install -y mame-tools
+      - name: Build and run (ASan/UBSan)
+        run: make -C yabause/src/libretro/tests/chd check
