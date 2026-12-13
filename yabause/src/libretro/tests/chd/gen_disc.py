@@ -8,6 +8,10 @@ def msf(f): return bcd(f//4500), bcd((f//75)%60), bcd(f%75)
 def sector(fad, ttype, tno):
     if ttype=='AUDIO':
         return struct.pack('<I',fad)*(2352//4)
+    if ttype=='MODE1/2048':
+        return struct.pack('<I',fad)*(2048//4)
+    if ttype=='MODE2/2336':
+        return struct.pack('<I',fad)*(2336//4)
     s=bytearray(2352)
     s[0]=0; s[1:11]=b'\xff'*10; s[11]=0
     m,se,fr=msf(fad); s[12]=m;s[13]=se;s[14]=fr
@@ -52,6 +56,7 @@ cases={
  'postg': [('MODE1/2352',None,0,400,0),('AUDIO','idx0',150,300,75),('AUDIO','cmd',60,200,0),('AUDIO',None,0,100,40)],
  'nights': [('MODE1/2352',None,0,600),('MODE2/2352','idx0',225,300),('AUDIO','idx0',150,400),('AUDIO','idx0',150,200)],
  'pgcmd':  [('MODE1/2352',None,0,500),('AUDIO','cmd',150,300),('AUDIO','idx0',75,250),('AUDIO','cmd',33,123)],
+ 'cooked': [('MODE1/2048',None,0,333),('MODE2/2336','idx0',150,201),('AUDIO','idx0',150,150)],
  'mono':   [('MODE1/2352',None,0,777)],
 }
 import sys

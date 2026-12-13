@@ -2129,6 +2129,50 @@ fail:
 }
 
 
+static u8 CHDToBCD(u32 v)
+{
+  return (u8)(((v / 10) << 4) | (v % 10));
+}
+
+/* Lays out a CHD data sector as the raw 2352-byte sector the CD block
+ * expects. Sectors stored without sync and header get them rebuilt. */
+static int CHDBuildRawSector(u32 sector_size, u32 FAD, const u8 *src, u8 *dst)
+{
+  if (sector_size == 2352)
+  {
+    memcpy(dst, src, 2352);
+    return 1;
+  }
+
+  memcpy(dst, syncHdr, 12);
+  dst[12] = CHDToBCD(FAD / 4500);
+  dst[13] = CHDToBCD((FAD / 75) % 60);
+  dst[14] = CHDToBCD(FAD % 75);
+  switch (sector_size)
+  {
+    case 2048: /* Mode 1 user data */
+      dst[15] = 1;
+      memcpy(dst + 16, src, 2048);
+      memset(dst + 16 + 2048, 0, 2352 - 16 - 2048);
+      return 1;
+    case 2336: /* Mode 2, subheader included */
+      dst[15] = 2;
+      memcpy(dst + 16, src, 2336);
+      return 1;
+    case 2324: /* Mode 2 form 2 user data */
+      dst[15] = 2;
+      dst[16] = dst[20] = 0;
+      dst[17] = dst[21] = 0;
+      dst[18] = dst[22] = 0x20;
+      dst[19] = dst[23] = 0;
+      memcpy(dst + 24, src, 2324);
+      memset(dst + 24 + 2324, 0, 2352 - 24 - 2324);
+      return 1;
+    default:
+      return 0;
+  }
+}
+
 static int ISOCDReadSectorFADFromCHD(u32 FAD, void *buffer) {
   int i, j, k;
   track_info_struct *track = NULL;
@@ -2193,11 +2237,10 @@ static int ISOCDReadSectorFADFromCHD(u32 FAD, void *buffer) {
       ((char*)buffer)[k] = pChdInfo->hunk_buffer[hunk_offset + k + 1];
       ((char*)buffer)[k+1] = pChdInfo->hunk_buffer[hunk_offset + k];
     }
-  }
-  else {
-    memcpy(buffer, pChdInfo->hunk_buffer + hunk_offset, track->sector_size);
+    return 1;
   }
 
-  return 1;
+  return CHDBuildRawSector(track->sector_size, FAD,
+        (const u8*)pChdInfo->hunk_buffer + hunk_offset, (u8*)buffer);
 }
 #endif

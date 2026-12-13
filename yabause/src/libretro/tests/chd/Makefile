@@ -21,7 +21,7 @@ SOURCES := chd_read_test.c $(SRC)/cd-libretro.c $(SRC)/junzip.c \
 	compat/compat_strcasestr.c string/stdstring.c encodings/encoding_utf.c \
 	time/rtime.c compat/fopen_utf8.c compat/compat_posix_string.c)
 
-CASES := nights_s nights_m pgcmd_s pgcmd_m postg_s postg_m mono_s mono_m
+CASES := nights_s nights_m pgcmd_s pgcmd_m postg_s postg_m cooked_s cooked_m mono_s mono_m
 
 all: chd_read_test
 

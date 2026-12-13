@@ -64,7 +64,9 @@ static int check(const char *image, const char *truth)
          else if (!strcmp(type, "AUDIO"))
             ok = rd32(buf + 400) == a;
          else
-            ok = rd32(buf + 416) == a;
+            ok = rd32(buf + 416) == a
+               && buf[0] == 0 && buf[1] == 0xFF && buf[10] == 0xFF && buf[11] == 0
+               && buf[15] == (strncmp(type, "MODE1", 5) ? 2 : 1);
          if (!ok)
             bad++;
       }
