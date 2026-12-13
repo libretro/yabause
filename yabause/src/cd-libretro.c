@@ -248,6 +248,7 @@ typedef struct
    u32 physframeofs;
    u32 chdframeofs;
    u32 logframeofs;
+   int pregap_in_file;
    int isZip;
    char* filename;
    ZipEntry* tr;
@@ -1918,20 +1919,22 @@ static int LoadCHD(const char *chd_filename, RFILE *iso_file)
 
   pChdInfo->header = chd_get_header(pChdInfo->chd);
 
-  trk[num_tracks].fad_start = frame + pregap + 150;
-  
-  while ( chd_get_metadata(pChdInfo->chd, 0, num_tracks, buf, meta_outlen, &resultlen, &resulttag, &resultflags) == CHDERR_NONE )  {
+  // A CD holds at most 99 tracks; trk keeps one more entry for the end marker.
+  while ( num_tracks < 99 && chd_get_metadata(pChdInfo->chd, 0, num_tracks, buf, meta_outlen, &resultlen, &resulttag, &resultflags) == CHDERR_NONE )  {
 
+    // The metadata is text from the file and need not end in a NUL.
+    buf[resultlen < meta_outlen ? resultlen : meta_outlen - 1] = 0;
     LOG("track info %s", buf);
     switch (resulttag) {
     case CDROM_TRACK_METADATA_TAG:
-      sscanf(buf, CDROM_TRACK_METADATA_FORMAT, &trak_number, track_type, track_subtype, &frame);
+      // libchdr's formats, with field widths that fit the 64-byte buffers.
+      sscanf(buf, "TRACK:%d TYPE:%63s SUBTYPE:%63s FRAMES:%d", &trak_number, track_type, track_subtype, &frame);
       pregap = 0;
       postgap = 0;
       sprintf(pg_type, "NONE");
       break;
     case CDROM_TRACK_METADATA2_TAG:
-      sscanf(buf, CDROM_TRACK_METADATA2_FORMAT, &trak_number, track_type, track_subtype, &frame, &pregap, pg_type, pg_sub_type, &postgap);
+      sscanf(buf, "TRACK:%d TYPE:%63s SUBTYPE:%63s FRAMES:%d PREGAP:%d PGTYPE:%63s PGSUB:%63s POSTGAP:%d", &trak_number, track_type, track_subtype, &frame, &pregap, pg_type, pg_sub_type, &postgap);
       break;
     default:
       return -1;
@@ -1939,6 +1942,9 @@ static int LoadCHD(const char *chd_filename, RFILE *iso_file)
 
     trk[num_tracks].pregap = pregap;
     trk[num_tracks].postgap = postgap;
+    // A pregap type starting with V means the pregap sectors are stored in the
+    // CHD and counted in FRAMES, as chdman does for a cue sheet's INDEX 00.
+    trk[num_tracks].pregap_in_file = (pg_type[0] == 'V');
 
     trk[num_tracks].frames = frame;
     int padded = (frame + CD_TRACK_PADDING - 1) / CD_TRACK_PADDING;
@@ -2020,14 +2026,13 @@ static int LoadCHD(const char *chd_filename, RFILE *iso_file)
       trk[num_tracks].ctl_addr = 0x01;
       trk[num_tracks].sector_size = 2352;
     }
-   
-    trk[num_tracks].fad_start = trk[num_tracks].fad_start + pregap;
-    trk[num_tracks].fad_end = trk[num_tracks].fad_start + (frame - 1) - pregap;
-    frame = trk[num_tracks].fad_end+1;
+
     num_tracks++;
-    trk[num_tracks].fad_start = frame;
   }
   free(buf);
+
+  if (num_tracks == 0)
+    return -1;
 
   trk[num_tracks].file_offset = 0;
   trk[num_tracks].fad_start = 0xFFFFFFFF;
@@ -2038,11 +2043,19 @@ static int LoadCHD(const char *chd_filename, RFILE *iso_file)
   int i;
   for (i = 0; i < num_tracks; i++)
   {
+    // As in MAME, a pregap missing from the CHD still takes up logical
+    // sectors. A stored pregap is already part of the track's frames.
+    if (!trk[i].pregap_in_file)
+      logofs += trk[i].pregap;
+
     trk[i].logframeofs = logofs;
     trk[i].physframeofs = physofs;
     trk[i].chdframeofs = chdofs;
 
-    logofs += trk[i].pregap;
+    // The track's index 1 follows its pregap when the pregap is stored.
+    trk[i].fad_start = logofs + (trk[i].pregap_in_file ? trk[i].pregap : 0) + 150;
+    trk[i].fad_end = logofs + trk[i].frames - 1 + 150;
+
     logofs += trk[i].postgap;
     logofs += trk[i].frames;
 
@@ -2067,7 +2080,9 @@ static int LoadCHD(const char *chd_filename, RFILE *iso_file)
   disc.session[0].fad_start = 150;
   disc.session[0].fad_end = trk[num_tracks - 1].fad_end;
   disc.session[0].track_num = num_tracks;
-  disc.session[0].track = malloc(sizeof(track_info_struct) * disc.session[0].track_num);
+  // One extra entry keeps the end marker, which the sector reader uses as the
+  // next track's start when it reads the last track.
+  disc.session[0].track = malloc(sizeof(track_info_struct) * (disc.session[0].track_num + 1));
   if (disc.session[0].track == NULL)
   {
     YabSetError(YAB_ERR_MEMORYALLOC, NULL);
@@ -2076,7 +2091,7 @@ static int LoadCHD(const char *chd_filename, RFILE *iso_file)
     return -1;
   }
 
-  memcpy(disc.session[0].track, trk, num_tracks * sizeof(track_info_struct));
+  memcpy(disc.session[0].track, trk, (num_tracks + 1) * sizeof(track_info_struct));
 
   pChdInfo->hunk_buffer = malloc(pChdInfo->header->hunkbytes);
   chd_read(pChdInfo->chd, 0, pChdInfo->hunk_buffer);
@@ -2092,7 +2107,11 @@ static int ISOCDReadSectorFADFromCHD(u32 FAD, void *buffer) {
   track_info_struct *track = NULL;
   u32 chdlba;
   u32 physlba;
-  u32 loglba = FAD - 150;
+  u32 loglba;
+
+  if (FAD < 150)
+    return 0;
+  loglba = FAD - 150;
 
   chdlba = loglba;
   for (i = 0; i < disc.session_num; i++)
@@ -2100,12 +2119,14 @@ static int ISOCDReadSectorFADFromCHD(u32 FAD, void *buffer) {
     for (j = 0; j < disc.session[i].track_num; j++)
     {
       if (loglba < disc.session[i].track[j+1].logframeofs) {
-        if ((loglba > disc.session[i].track[j].pregap)) {
-          loglba -= disc.session[i].track[j].pregap;
-        }
-        physlba = disc.session[i].track[j].physframeofs + (loglba - disc.session[i].track[j].logframeofs);
-        chdlba = physlba - disc.session[i].track[j].physframeofs + disc.session[i].track[j].chdframeofs;
         track = &disc.session[i].track[j];
+        // A pregap that is not stored in the CHD has no data: read it as silence.
+        if (loglba < track->logframeofs) {
+          memset(buffer, 0, track->sector_size);
+          return 1;
+        }
+        physlba = track->physframeofs + (loglba - track->logframeofs);
+        chdlba = physlba - track->physframeofs + track->chdframeofs;
         break;
       }
     }
@@ -2117,11 +2138,22 @@ static int ISOCDReadSectorFADFromCHD(u32 FAD, void *buffer) {
     return 0;
   }
 
-  int hunkid = (chdlba*CD_FRAME_SIZE) / pChdInfo->header->hunkbytes ;
-  int hunk_offset =  (chdlba*CD_FRAME_SIZE) % pChdInfo->header->hunkbytes;
+  u64 chdoffset = (u64)chdlba * CD_FRAME_SIZE;
+  if (chdoffset + track->sector_size > pChdInfo->header->logicalbytes)
+  {
+    CDLOG("Warning: Sector past the end of the CHD");
+    return 0;
+  }
+  int hunkid = chdoffset / pChdInfo->header->hunkbytes;
+  int hunk_offset = chdoffset % pChdInfo->header->hunkbytes;
+  if (hunk_offset + track->sector_size > pChdInfo->header->hunkbytes)
+    return 0;
 
   if (pChdInfo->current_hunk_id != hunkid) {
-    chd_read(pChdInfo->chd, hunkid, pChdInfo->hunk_buffer);
+    if (chd_read(pChdInfo->chd, hunkid, pChdInfo->hunk_buffer) != CHDERR_NONE) {
+      pChdInfo->current_hunk_id = -1;
+      return 0;
+    }
     pChdInfo->current_hunk_id = hunkid;
   }
 
